@@ -1,6 +1,5 @@
-/* 临时脚本：github.com:443 被阻断时，用 Git Data API（api.github.com）推送整棵树 */
+/* 临时脚本：github.com:443 被阻断时，用 Git Data API（api.github.com）逐提交重建历史 */
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 
 const GH = 'C:/Program Files/GitHub CLI/gh.exe'
 const REPO = 'XSheep2020/moyu-farm'
@@ -14,10 +13,6 @@ function gh(args, input) {
   return out ? JSON.parse(out) : null
 }
 
-const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
-  .split('\n')
-  .filter(Boolean)
-
 // 空仓库调不了 Git Data API：先用 contents API 种一个种子提交
 try {
   gh(
@@ -27,107 +22,98 @@ try {
 } catch {
   gh(
     ['api', `repos/${REPO}/contents/README.md`, '-X', 'PUT', '--input', '-'],
-    JSON.stringify({
-      message: 'seed',
-      content: Buffer.from('# moyu-farm\n').toString('base64'),
-    }),
+    JSON.stringify({ message: 'seed', content: Buffer.from('# moyu-farm\n').toString('base64') }),
   )
   console.log('seeded')
 }
 
-const entries = []
-for (const path of files) {
-  const buf = readFileSync(path)
-  const blob = gh(
-    ['api', `repos/${REPO}/git/blobs`, '-X', 'POST', '--input', '-'],
-    JSON.stringify({ content: buf.toString('base64'), encoding: 'base64' }),
-  )
-  entries.push({ path, mode: '100644', type: 'blob', sha: blob.sha })
-  process.stdout.write(`blob ${path}\n`)
+let remoteParent = null
+try {
+  remoteParent = execFileSync('git', ['rev-parse', 'refs/remotes/origin/main'], {
+    encoding: 'utf8',
+  }).trim()
+} catch {
+  /* 首推 */
 }
 
-let tree
+let commits
 try {
-  tree = gh(
+  commits = execFileSync('git', ['rev-list', '--reverse', 'origin/main..HEAD'], { encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean)
+} catch {
+  commits = execFileSync('git', ['rev-list', '--reverse', 'HEAD'], { encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean)
+}
+if (commits.length === 0) {
+  console.log('nothing to push')
+  process.exit(0)
+}
+const have = new Set()
+
+let lastSha = remoteParent
+for (const c of commits) {
+  // 上传该提交树里远端还没有的 blob
+  const ls = execFileSync('git', ['ls-tree', '-r', c], { encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean)
+  const entries = []
+  for (const line of ls) {
+    const [meta, path] = line.split('\t')
+    const [mode, , sha] = meta.split(' ')
+    if (!have.has(sha)) {
+      const raw = execFileSync('git', ['cat-file', 'blob', sha])
+      gh(
+        ['api', `repos/${REPO}/git/blobs`, '-X', 'POST', '--input', '-'],
+        JSON.stringify({ content: raw.toString('base64'), encoding: 'base64' }),
+      )
+      have.add(sha)
+      process.stdout.write(`blob ${path}\n`)
+    }
+    entries.push({ path, mode, type: 'blob', sha })
+  }
+  const tree = gh(
     ['api', `repos/${REPO}/git/trees`, '-X', 'POST', '--input', '-'],
     JSON.stringify({ tree: entries }),
   )
-} catch (e) {
-  // 二分定位坏条目
-  const bad = []
-  const test = (chunk) => {
-    try {
-      gh(
-        ['api', `repos/${REPO}/git/trees`, '-X', 'POST', '--input', '-'],
-        JSON.stringify({ tree: chunk }),
-      )
-      return true
-    } catch {
-      return false
-    }
-  }
-  let queue = [entries]
-  while (queue.length) {
-    const chunk = queue.shift()
-    if (test(chunk)) continue
-    if (chunk.length === 1) {
-      bad.push(chunk[0])
-      continue
-    }
-    const mid = Math.ceil(chunk.length / 2)
-    queue.push(chunk.slice(0, mid), chunk.slice(mid))
-  }
-  console.log('BAD ENTRIES:', JSON.stringify(bad, null, 1))
-  throw e
-}
-console.log('tree', tree.sha)
-
-// 与本地提交逐字段一致，保证 commit sha 相同、历史不分叉
-const fmt = '%an%n%ae%n%aI%n%cn%n%ce%n%cI%n%B'
-const [an, ae, ai, cn, ce, ci, ...msgParts] = execFileSync('git', ['log', '-1', `--format=${fmt}`], {
-  encoding: 'utf8',
-}).split('\n')
-const message = msgParts.join('\n')
-
-let parents = []
-try {
-  parents = [execFileSync('git', ['rev-parse', 'refs/remotes/origin/main'], { encoding: 'utf8' }).trim()]
-} catch {
-  /* 首推无父提交 */
-}
-
-const commit = gh(
-  ['api', `repos/${REPO}/git/commits`, '-X', 'POST', '--input', '-'],
-  JSON.stringify({
-    message,
-    tree: tree.sha,
-    parents,
-    author: { name: an, email: ae, date: ai },
-    committer: { name: cn, email: ce, date: ci },
-  }),
-)
-console.log('commit', commit.sha)
-
-const localSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-if (commit.sha !== localSha) {
-  console.log(`WARN sha mismatch: api=${commit.sha} local=${localSha}`)
+  const fmt = '%an%n%ae%n%aI%n%cn%n%ce%n%cI%n%B'
+  const [an, ae, ai, cn, ce, ci, ...msgParts] = execFileSync('git', ['log', '-1', `--format=${fmt}`, c], {
+    encoding: 'utf8',
+  }).split('\n')
+  const commit = gh(
+    ['api', `repos/${REPO}/git/commits`, '-X', 'POST', '--input', '-'],
+    JSON.stringify({
+      message: msgParts.join('\n'),
+      tree: tree.sha,
+      parents: lastSha ? [lastSha] : [],
+      author: { name: an, email: ae, date: ai },
+      committer: { name: cn, email: ce, date: ci },
+    }),
+  )
+  if (commit.sha !== c) console.log(`WARN sha mismatch at ${c}: api=${commit.sha}`)
+  else console.log(`commit ${c.slice(0, 7)} ok`)
+  lastSha = commit.sha
 }
 
 try {
   gh(
     ['api', `repos/${REPO}/git/refs`, '-X', 'POST', '--input', '-'],
-    JSON.stringify({ ref: 'refs/heads/main', sha: commit.sha }),
+    JSON.stringify({ ref: 'refs/heads/main', sha: lastSha }),
   )
   console.log('ref created')
 } catch {
   gh(
     ['api', `repos/${REPO}/git/refs/heads/main`, '-X', 'PATCH', '--input', '-'],
-    JSON.stringify({ sha: commit.sha, force: true }),
+    JSON.stringify({ sha: lastSha, force: true }),
   )
   console.log('ref updated (force)')
 }
 
-// 本地记下远端引用，免去 fetch（网络不通）
-execFileSync('git', ['update-ref', 'refs/remotes/origin/main', commit.sha])
-execFileSync('git', ['branch', '--set-upstream-to=origin/main', 'main'])
-console.log('done')
+try {
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main', lastSha])
+  execFileSync('git', ['branch', '--set-upstream-to=origin/main', 'main'])
+} catch {
+  console.log('local tracking ref skipped (sha differs, remote is authoritative)')
+}
+console.log('done, remote main =', lastSha)

@@ -105,6 +105,9 @@ export default function Farm({ s, now, selected, onSlotClick, onHarvestAll, onPl
               >
                 {ready ? (zh ? '完成' : 'SUCCESS') : dry ? (zh ? '缺水' : 'DRY') : zh ? '生长中' : 'RUNNING'}
               </span>
+              {p.splashAt > 0 && now - p.splashAt < 1400 && (
+                <span className="ripple" key={p.splashAt} />
+              )}
               <span className="slot-id">{id}</span>
               <span className="slot-name">{crop.icon} {zh ? crop.real : crop.job}</span>
               <span className="slot-sub">

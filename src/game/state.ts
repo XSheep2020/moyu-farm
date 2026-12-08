@@ -55,6 +55,8 @@ export interface PlotState {
   wateredAt: number
   /** 浇水维持到此刻；过期即停止生长 */
   wateredUntil: number
+  /** 最近一次浇水动作的时间（涟漪动画用） */
+  splashAt: number
   /** 生长已累计到的时间点 */
   accAt: number
 }
@@ -338,6 +340,7 @@ export function isDry(s: GameState, p: PlotState, now: number): boolean {
 function waterPlot(p: PlotState, now: number) {
   if (now >= p.wateredUntil) p.wateredAt = now
   p.wateredUntil = Math.max(p.wateredUntil, now) + WATER_MS
+  p.splashAt = now
 }
 
 /** 把 [accAt, now] 区间内处于浇水状态的时间累计进生长 */
@@ -361,6 +364,7 @@ function clearPlot(p: PlotState) {
   p.grownMs = 0
   p.wateredAt = 0
   p.wateredUntil = 0
+  p.splashAt = 0
 }
 
 export function isReady(s: GameState, p: PlotState, now: number): boolean {
@@ -523,6 +527,7 @@ export function newGame(now = Date.now()): GameState {
     grownMs: 0,
     wateredAt: 0,
     wateredUntil: 0,
+    splashAt: 0,
     accAt: 0,
   }))
   const g: GameState = {
@@ -610,6 +615,7 @@ function migrate(raw: unknown, now: number): GameState | null {
         grownMs: Number.isFinite(Number(p.grownMs)) && crop ? Math.min(CROP_MAP[crop].growMs, Math.max(0, Number(p.grownMs))) : grownMs,
         wateredAt: Number(p.wateredAt) || 0,
         wateredUntil: Number(p.wateredUntil) || 0,
+        splashAt: Number(p.splashAt) || 0,
         accAt: now,
       }
     }),
@@ -999,6 +1005,7 @@ export function tick() {
         p.grownMs = 0
         p.wateredAt = now
         p.wateredUntil = now + WATER_MS
+        p.splashAt = now
         p.accAt = now
         s.stats.planted += 1
         bumpQuest(s, 'plant', 1)
@@ -1069,6 +1076,7 @@ export function plant(index: number, crop: CropId) {
     p.grownMs = 0
     p.wateredAt = now
     p.wateredUntil = now + WATER_MS
+    p.splashAt = now
     p.accAt = now
     s.stats.planted += 1
     bumpQuest(s, 'plant', 1)
@@ -1184,6 +1192,7 @@ export function plantAll(crop: CropId) {
       p.grownMs = 0
       p.wateredAt = now
       p.wateredUntil = now + WATER_MS
+      p.splashAt = now
       p.accAt = now
       s.stats.planted += 1
       bumpQuest(s, 'plant', 1)

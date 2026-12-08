@@ -24,6 +24,7 @@ import {
   waterAll,
 } from './game/state'
 import BossScreen from './ui/BossScreen'
+import Ambience from './ui/Ambience'
 import CharsModal from './ui/CharsModal'
 import Console, { toneOf, type LogLine } from './ui/Console'
 import Farm from './ui/Farm'
@@ -226,6 +227,7 @@ export default function App() {
         />
       </div>
       <Console lines={lines} zh={s.lang === 'zh'} />
+      <Ambience s={s} />
       {showMarket && <MarketModal s={s} now={now} onClose={() => setShowMarket(false)} />}
       {showChars && <CharsModal s={s} now={now} onClose={() => setShowChars(false)} />}
       {showKitchen && <KitchenModal s={s} now={now} onClose={() => setShowKitchen(false)} />}
